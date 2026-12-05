@@ -1,44 +1,49 @@
 package com.personal.dexrotation;
-
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.ComponentName;
 import android.content.Intent;
-import android.hardware.display.DisplayManager;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.util.DisplayMetrics;
-import android.view.Display;
 import android.widget.Toast;
+import java.util.Locale;
+import java.util.ArrayList;
+import java.util.Comparator;
 
 public class MainActivity extends Activity {
-    @Override public void onCreate(Bundle state) {
+    private static final String PKG="com.android.settings";
+    @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        RotationService service = RotationService.instance;
-        if (service == null) {
-            new AlertDialog.Builder(this).setTitle("최초 1회 설정")
-                .setMessage("설치된 앱에서 ‘DeX 화면 전환’ 접근성 서비스를 직접 켜 주세요. 이 앱은 아이콘을 눌렀을 때만 삼성 설정 화면을 조작하며 인터넷 권한을 사용하지 않습니다.")
-                .setPositiveButton("접근성 설정", (d,w) -> {startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));finish();})
-                .setNegativeButton("취소", (d,w)->finish()).setOnCancelListener(d->finish()).show();
-            return;
-        }
-        DisplayManager dm = getSystemService(DisplayManager.class);
-        Display external = null;
-        for (Display display: dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
-            if (display.getDisplayId()==Display.DEFAULT_DISPLAY || display.getState()==Display.STATE_OFF) continue;
-            if (external != null) {message("외부 화면이 여러 개라 전환하지 않습니다.");return;}
-            external=display;
-        }
-        if(external==null){message("DeX 외부 화면을 연결해 주세요.");return;}
-        DisplayMetrics metrics = new DisplayMetrics(); external.getRealMetrics(metrics);
-        boolean toPortrait = metrics.widthPixels >= metrics.heightPixels;
-        Intent settings = new Intent(Settings.ACTION_SETTINGS);
-        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PackageManager pm=getPackageManager();
+        ArrayList<ActivityInfo> candidates=new ArrayList<>();
         try {
-            if (service.begin(toPortrait, external.getDisplayId())) {
-                startActivity(settings);
-            } else {Toast.makeText(this,"이미 전환 중입니다.",Toast.LENGTH_SHORT).show();}
-        } catch(Exception e) { service.abort("설정 화면을 열 수 없습니다."); }
+            PackageInfo pkg=pm.getPackageInfo(PKG,PackageManager.GET_ACTIVITIES);
+            if(pkg.activities!=null) for(ActivityInfo a:pkg.activities){
+                if(!a.exported || !a.enabled || (a.permission!=null && checkSelfPermission(a.permission)!=PackageManager.PERMISSION_GRANTED)) continue;
+                if(score(a,pm)>0) candidates.add(a);
+            }
+        } catch(Exception ignored){}
+        candidates.sort(Comparator.comparingInt((ActivityInfo a)->score(a,pm)).reversed());
+        for(ActivityInfo a:candidates){
+            try {
+                startActivity(new Intent().setComponent(new ComponentName(PKG,a.name)));
+                finish();return;
+            } catch(Exception ignored){}
+        }
+        Toast.makeText(this,"연결된 기기 → Samsung DeX → 연결된 디스플레이 → 디스플레이 회전",Toast.LENGTH_LONG).show();
+        try {startActivity(new Intent(Settings.ACTION_SETTINGS));} catch(Exception ignored){}
         finish();
     }
-    private void message(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();finish();}
+    private int score(ActivityInfo a,PackageManager pm){
+        String name=a.name.toLowerCase(Locale.ROOT);
+        String label=String.valueOf(a.loadLabel(pm)).toLowerCase(Locale.ROOT).trim();
+        if(label.equals("연결된 디스플레이") || label.equals("connected display") || label.equals("connected displays"))return 100;
+        if(name.endsWith("$connecteddisplaysettingsactivity") || name.endsWith("$connecteddisplayactivity"))return 90;
+        if(label.equals("samsung dex") || label.equals("삼성 덱스"))return 80;
+        if(name.endsWith("$dexmodeactivity") || name.endsWith("$dexsettingsactivity"))return 70;
+        if(label.equals("연결된 기기") || label.equals("connected devices"))return 50;
+        return 0;
+    }
 }
